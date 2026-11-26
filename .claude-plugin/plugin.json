@@ -1,0 +1,75 @@
+{
+  "name": "ai-eval-qa",
+  "displayName": "AI Eval QA",
+  "version": "0.1.0",
+  "description": "Выстраивание оценки качества AI-систем: датасеты, метрики, судьи, онлайн-оценка и ревью готовой работы.",
+  "author": {
+    "name": "Anna Malinovskaia"
+  },
+  "license": "MIT",
+  "keywords": [
+    "evaluation",
+    "llm",
+    "rag",
+    "agents",
+    "qa",
+    "metrics"
+  ],
+  "mcpServers": {
+    "ai-eval-qa": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}/mcp",
+        "python",
+        "server.py"
+      ],
+      "env": {
+        "JUDGE_BASE_URL": "${user_config.judge_base_url}",
+        "JUDGE_API_KEY": "${user_config.judge_api_key}",
+        "JUDGE_MODEL": "${user_config.judge_model}",
+        "TRACING_BASE_URL": "${user_config.tracing_base_url}",
+        "TRACING_PUBLIC_KEY": "${user_config.tracing_public_key}",
+        "TRACING_SECRET_KEY": "${user_config.tracing_secret_key}"
+      }
+    }
+  },
+  "userConfig": {
+    "judge_base_url": {
+      "type": "string",
+      "title": "Адрес модели-судьи",
+      "description": "OpenAI-совместимый эндпоинт, через который работает LLM-судья. Нужен только для judge.run и judge.calibrate."
+    },
+    "judge_api_key": {
+      "type": "string",
+      "title": "Ключ модели-судьи",
+      "description": "Хранится в защищённом хранилище системы, в настройки и логи не попадает.",
+      "sensitive": true
+    },
+    "judge_model": {
+      "type": "string",
+      "title": "Модель-судья",
+      "description": "Имя модели, которой выносятся оценки.",
+      "default": "gpt-4o-mini"
+    },
+    "tracing_base_url": {
+      "type": "string",
+      "title": "Адрес системы трассировки",
+      "description": "Нужен только для выгрузки трейсов и оценок."
+    },
+    "tracing_public_key": {
+      "type": "string",
+      "title": "Публичный ключ трассировки",
+      "description": "Публичная часть пары ключей системы наблюдаемости."
+    },
+    "tracing_secret_key": {
+      "type": "string",
+      "title": "Секретный ключ трассировки",
+      "description": "Хранится в защищённом хранилище системы.",
+      "sensitive": true
+    }
+  },
+  "repository": "https://github.com/tacitcoast/ai-eval-qa",
+  "homepage": "https://github.com/tacitcoast/ai-eval-qa"
+}

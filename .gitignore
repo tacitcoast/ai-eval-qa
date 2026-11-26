@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Рабочие файлы процесса — в поставку не идут
+PLAN.md
+reference/sources.jsonl
+notes/
+quality/style-rules.local.json
+.review-pending
