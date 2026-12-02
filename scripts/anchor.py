@@ -71,7 +71,19 @@ class Source:
         res.sort(key=lambda x: -x[0])
         return res
 
-NAME = {"L4/Lecture4.pdf": "lecture4_slides_paged.txt"}
+SLIDES = re.compile(r"lecture(\d+)\.pdf$", re.I)
+
+
+def source_name(src: str) -> str:
+    """Имя файла в каталоге источников для значения поля src.
+
+    Презентация лежит в каталоге постраничной выгрузкой, её имя выводится из
+    имени PDF, а не задаётся списком: иначе каждая новая тема требует правки
+    скрипта.
+    """
+    base = src.split("/")[-1]
+    m = SLIDES.match(base)
+    return f"lecture{int(m.group(1))}_slides_paged.txt" if m else base
 
 def main() -> int:
     if len(sys.argv) < 5:
@@ -85,7 +97,7 @@ def main() -> int:
         r = json.loads(raw)
         if r.get("file") != target or r.get("src") == "собственное":
             continue
-        name = NAME.get(r["src"], r["src"].split("/")[-1])
+        name = source_name(r["src"])
         if name not in sources:
             sources[name] = Source(srcdir / name)
         items.append((r, name, sources[name].rank(r["claim"])))
