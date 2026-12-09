@@ -12,7 +12,8 @@ argument-hint: "[что за система и что по ней нужно р�
 - агент или инструментальная система — `evaluate-agent`;
 - чат-бот, многоходовой диалог, мультимодальность — `evaluate-multiturn-multimodal`;
 - предвзятость, токсичность, устойчивость к атакам — `evaluate-bias-toxicity-redteaming`;
-- оценка по трейсам продакшена — `evaluate-online`.
+- оценка по трейсам продакшена — `evaluate-online`;
+- перевод или другая задача преобразования текста — `evaluate-translation`.
 
 Предметные факты бери из базы знаний в `reference/`. Детерминированные метрики
 считай MCP-инструментами сервера `ai-eval-qa` (`metrics_classification`,
