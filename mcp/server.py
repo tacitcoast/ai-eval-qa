@@ -8,7 +8,13 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import math
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter
 from typing import Any, Sequence
 
@@ -717,6 +723,216 @@ def judge_calibrate(
         "summary": summary,
         "disagreements": {"count": disagree_count, "worst": worst},
         "per_example": per_example,
+        "notes": notes,
+    }
+
+
+def _env(name: str) -> str | None:
+    value = os.environ.get(name)
+    return value.strip() if value and value.strip() else None
+
+
+def _http_json(
+    url: str,
+    data: dict | None = None,
+    headers: dict | None = None,
+    timeout: float = 60.0,
+) -> dict:
+    """HTTP-запрос с разбором ответа как JSON. POST, если передан `data`, иначе
+    GET. Секреты вызывающий кладёт в `headers` из окружения; в аргументы
+    инструментов они не попадают."""
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    method = "POST" if data is not None else "GET"
+    req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read()[:200].decode("utf-8", "replace")
+        raise InputError(f"сервис ответил {exc.code}: {detail}")
+    except urllib.error.URLError as exc:
+        raise InputError(f"сервис недоступен: {exc.reason}")
+
+
+def _parse_judge(content: str, required_keys: list[str]) -> tuple[dict | None, str | None]:
+    text = content.strip()
+    if text.startswith("```"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1:
+            text = text[start : end + 1]
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return None, f"ответ судьи не JSON: {exc}"
+    if not isinstance(data, dict):
+        return None, "ответ судьи не объект JSON"
+    missing = [k for k in required_keys if k not in data]
+    if missing:
+        return None, f"в ответе судьи нет полей {missing}"
+    return data, None
+
+
+@mcp.tool(
+    name="judge_run",
+    description=(
+        "Запускает судью на языковой модели по строгой JSON-схеме. Берёт список "
+        "примеров (id и готовый промпт судьи) и перечень обязательных полей ответа, "
+        "возвращает разобранные вердикты по примерам, список примеров, где ответ "
+        "оказался не по схеме (с причиной — не молчаливый пропуск), и счётчик "
+        "токенов. Адрес и ключ модели читаются из окружения (JUDGE_BASE_URL, "
+        "JUDGE_API_KEY, JUDGE_MODEL), заданного в userConfig плагина, а не из "
+        "аргументов."
+    ),
+)
+def judge_run(
+    items: list[dict[str, Any]],
+    required_keys: list[str],
+    temperature: float = 0.0,
+) -> dict[str, Any]:
+    """Прогон судьи по списку примеров.
+
+    Args:
+        items: список словарей ``{"id": ..., "prompt": "<готовый промпт судьи>"}``.
+            Промпт уже собран вызывающим (шаблон подставлен); инструмент его не
+            формирует.
+        required_keys: поля, которые ответ судьи обязан содержать (например
+            ``["verdict", "score", "reason"]``). Ответ без них — ошибка примера.
+        temperature: температура судьи; по умолчанию 0.
+
+    Returns:
+        Поля ``results`` (по примеру: id и разобранный ответ судьи), ``errors``
+        (id и причина, где ответ не по схеме), ``usage`` (токены и число вызовов),
+        ``model`` и ``notes``.
+    """
+    base = _env("JUDGE_BASE_URL")
+    key = _env("JUDGE_API_KEY")
+    model = _env("JUDGE_MODEL") or "gpt-4o-mini"
+    if not base or not key:
+        raise InputError(
+            "нет настроек судьи: задать JUDGE_BASE_URL и JUDGE_API_KEY в userConfig плагина"
+        )
+    if not items:
+        raise InputError("переданы пустые данные: судить нечего")
+
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    usage = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
+    for i, item in enumerate(items):
+        ex_id = str(item.get("id", i))
+        prompt = item.get("prompt")
+        if not prompt:
+            errors.append({"id": ex_id, "error": "нет поля prompt"})
+            continue
+        try:
+            body = _http_json(
+                base.rstrip("/") + "/chat/completions",
+                data={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": temperature,
+                    "response_format": {"type": "json_object"},
+                },
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            )
+        except InputError as exc:
+            errors.append({"id": ex_id, "error": str(exc)})
+            continue
+        u = body.get("usage", {})
+        usage["input_tokens"] += u.get("prompt_tokens", 0)
+        usage["output_tokens"] += u.get("completion_tokens", 0)
+        usage["calls"] += 1
+        content = (body.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        parsed, perr = _parse_judge(content, required_keys)
+        if perr:
+            errors.append({"id": ex_id, "error": perr, "raw": content[:300]})
+        else:
+            results.append({"id": ex_id, **parsed})
+
+    notes: list[str] = []
+    if errors:
+        notes.append(
+            f"{len(errors)} примеров судья вернул не по схеме или не ответил — см. errors, "
+            "это зафиксированные ошибки, а не молчаливый пропуск"
+        )
+    return {
+        "results": results,
+        "errors": errors,
+        "usage": usage,
+        "model": model,
+        "notes": notes,
+    }
+
+
+@mcp.tool(
+    name="traces_fetch",
+    description=(
+        "Выгружает трейсы и их оценки из системы наблюдаемости в единую форму. "
+        "Реализовано для Langfuse: берёт наблюдения через её публичный API и "
+        "нормализует их (id, имя, тип, уровень, задержка, время). Адрес и ключи "
+        "читаются из окружения (TRACING_BASE_URL, TRACING_PUBLIC_KEY, "
+        "TRACING_SECRET_KEY) из userConfig плагина, а не из аргументов. Списочная "
+        "форма не отдаёт вход и выход наблюдения — об этом возвращается нота."
+    ),
+)
+def traces_fetch(
+    limit: int = 50,
+    user_id: str | None = None,
+    system: str = "langfuse",
+) -> dict[str, Any]:
+    """Выгрузка трейсов из системы наблюдаемости.
+
+    Args:
+        limit: сколько наблюдений запросить.
+        user_id: фильтр по идентификатору пользователя; при общей учётной записи
+            отбирает свои трейсы.
+        system: система наблюдаемости; реализована ``langfuse``.
+
+    Returns:
+        Поля ``system``, ``count``, ``results`` (нормализованные наблюдения),
+        ``error_ids`` (наблюдения с уровнем ERROR) и ``notes``.
+    """
+    if system != "langfuse":
+        raise InputError(
+            f"выгрузка реализована для langfuse; система «{system}» не поддержана"
+        )
+    base = _env("TRACING_BASE_URL")
+    pub = _env("TRACING_PUBLIC_KEY")
+    sec = _env("TRACING_SECRET_KEY")
+    if not base or not pub or not sec:
+        raise InputError(
+            "нет настроек трассировки: задать TRACING_BASE_URL, TRACING_PUBLIC_KEY "
+            "и TRACING_SECRET_KEY в userConfig плагина"
+        )
+    auth = base64.b64encode(f"{pub}:{sec}".encode("utf-8")).decode("ascii")
+    url = base.rstrip("/") + f"/api/public/v2/observations?limit={int(limit)}"
+    if user_id:
+        url += "&userId=" + urllib.parse.quote(str(user_id))
+    body = _http_json(url, headers={"Authorization": "Basic " + auth})
+    raw = body.get("data") or body.get("observations") or []
+    results = [
+        {
+            "id": o.get("id"),
+            "name": o.get("name"),
+            "type": o.get("type"),
+            "level": o.get("level"),
+            "latency_ms": o.get("latency"),
+            "start": o.get("startTime"),
+        }
+        for o in raw
+    ]
+    error_ids = [r["id"] for r in results if r.get("level") == "ERROR"]
+    notes = [
+        "списочная форма наблюдений не отдаёт вход и выход (в ней они пустые); "
+        "сверка с конкретными запросами — через интерфейс системы или локальный дамп прогона"
+    ]
+    if error_ids:
+        notes.append(f"наблюдений с уровнем ERROR: {len(error_ids)} — {error_ids[:10]}")
+    return {
+        "system": system,
+        "count": len(results),
+        "results": results,
+        "error_ids": error_ids,
         "notes": notes,
     }
 
