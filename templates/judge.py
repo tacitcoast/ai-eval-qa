@@ -11,6 +11,11 @@
   по шкале и сравнение двух ответов не взаимозаменяемы.
 - Токены и стоимость считаются с первого прогона: судья на каждом примере — это
   деньги.
+- Голосование судьи (`n_votes`) снижает дисперсию самого судьи, отдельно от
+  повторов оцениваемой системы: несколько прогонов одного промпта при
+  температуре выше нуля, затем агрегация (большинство для категориальных полей,
+  среднее для числовых) и доля согласия голосов. При температуре ноль прогоны
+  совпадают — голосование смысла не имеет.
 
 Модель вызывается через OpenAI-совместимый прокси. Версия модели фиксируется в
 отчёте: поставщик обновляет модель без согласования, и оценка смещается.
@@ -57,20 +62,74 @@ class Judge:
     api_key: str
     model: str
     prompts_dir: str = "prompts"
+    temperature: float = 0.0
     usage: Usage = field(default_factory=Usage)
 
-    def score(self, prompt_name: str, required_keys: list[str], **fields) -> dict:
+    def score(
+        self,
+        prompt_name: str,
+        required_keys: list[str],
+        *,
+        n_votes: int = 1,
+        temperature: float | None = None,
+        **fields,
+    ) -> dict:
         """Pointwise: оценка одного ответа. `required_keys` — поля, которые ответ
-        судьи обязан содержать (напр. `verdict`, `score`, `reason`)."""
-        template = self._load(prompt_name)
-        content = self._complete(template.format(**fields))
-        data = self._parse(content, required_keys)
-        return data
+        судьи обязан содержать (напр. `verdict`, `score`, `reason`).
 
-    def compare(self, prompt_name: str, required_keys: list[str], **fields) -> dict:
+        `n_votes > 1` прогоняет промпт несколько раз и агрегирует: результат под
+        теми же ключами плюс `_n_votes` и `_agreement` (доля согласия на поле).
+        Для разброса голосов нужна температура выше нуля."""
+        template = self._load(prompt_name)
+        prompt = template.format(**fields)
+        votes = [
+            self._parse(self._complete(prompt, temperature), required_keys)
+            for _ in range(max(1, n_votes))
+        ]
+        if len(votes) == 1:
+            return votes[0]
+        return self._aggregate(votes, required_keys)
+
+    def compare(
+        self,
+        prompt_name: str,
+        required_keys: list[str],
+        *,
+        n_votes: int = 1,
+        temperature: float | None = None,
+        **fields,
+    ) -> dict:
         """Pairwise: сравнение двух ответов (`answer_a`, `answer_b`). Отдельный
         промпт и отдельная агрегация — «стало лучше или хуже» надёжнее pairwise."""
-        return self.score(prompt_name, required_keys, **fields)
+        return self.score(
+            prompt_name, required_keys, n_votes=n_votes, temperature=temperature, **fields
+        )
+
+    @staticmethod
+    def _aggregate(votes: list[dict], required_keys: list[str]) -> dict:
+        """Сводит голоса: число — среднее, прочее — большинство. На каждое поле —
+        доля согласия (для числовых — доля голосов, совпавших с модой значения)."""
+        from collections import Counter
+        from statistics import mean
+
+        out: dict = {}
+        agreement: dict = {}
+        n = len(votes)
+        for key in required_keys:
+            values = [v.get(key) for v in votes]
+            numeric = [x for x in values if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if len(numeric) == n and n:
+                out[key] = mean(numeric)
+                top = Counter(numeric).most_common(1)[0][1]
+                agreement[key] = top / n
+            else:
+                counts = Counter(json.dumps(x, ensure_ascii=False, sort_keys=True) for x in values)
+                winner, top = counts.most_common(1)[0]
+                out[key] = json.loads(winner)
+                agreement[key] = top / n
+        out["_n_votes"] = n
+        out["_agreement"] = agreement
+        return out
 
     def _load(self, name: str) -> str:
         path = Path(self.prompts_dir) / name
@@ -78,7 +137,8 @@ class Judge:
             path = Path(self.prompts_dir) / f"{name}.md"
         return path.read_text(encoding="utf-8")
 
-    def _complete(self, prompt: str) -> str:
+    def _complete(self, prompt: str, temperature: float | None = None) -> str:
+        temp = self.temperature if temperature is None else temperature
         try:
             resp = httpx.post(
                 f"{self.base_url.rstrip('/')}/chat/completions",
@@ -86,7 +146,7 @@ class Judge:
                 json={
                     "model": self.model,
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0,
+                    "temperature": temp,
                     "response_format": {"type": "json_object"},
                 },
                 timeout=60.0,

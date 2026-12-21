@@ -16,6 +16,8 @@ metrics:
     enabled: true
     prompt: relevance.md   # файл в prompts/
     required_keys: [verdict, score, reason]
+    n_votes: 1             # >1 — голосование судьи при температуре выше нуля:
+    temperature: 0.0       # снижает дисперсию судьи, отдельно от повторов системы
     output_schema:
       type: object
       properties:
