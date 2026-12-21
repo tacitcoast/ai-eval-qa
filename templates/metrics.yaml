@@ -4,13 +4,29 @@
 # результатов, — подогнанный, и помечается таким в отчёте.
 
 # Метрики, которые считаются в прогоне. Для каждой — чем считается и чем судить.
+# `enabled: false` выключает метрику без удаления записи: прогон с другим набором
+# критериев — правка этого поля, а не кода и не конфига целиком.
+# `output_schema` описывает форму ответа судьи: та же схема передаётся модели как
+# `response_format` и ею же проверяется ответ. Поля `required_keys` достаточно для
+# проверки наличия ключей; `output_schema` добавляет типы и допустимые значения,
+# чтобы ответ не по форме становился ошибкой примера, а не тихо агрегировался.
 metrics:
   - name: relevance
     kind: judge            # судья на языковой модели
+    enabled: true
     prompt: relevance.md   # файл в prompts/
     required_keys: [verdict, score, reason]
+    output_schema:
+      type: object
+      properties:
+        verdict: { type: string, enum: [relevant, partial, irrelevant] }
+        score: { type: number, minimum: 0, maximum: 1 }
+        reason: { type: string }
+      required: [verdict, score, reason]
+      additionalProperties: false
   - name: text_similarity
     kind: mcp              # детерминированный MCP-инструмент
+    enabled: true
     tool: metrics_text     # сравнение с эталоном, нужен expected
 
 # Пороги приёмки. У разных метрик одной системы пороги разные; каждый выводится

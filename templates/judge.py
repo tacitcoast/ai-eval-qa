@@ -29,14 +29,17 @@ class JudgeError(RuntimeError):
     """Ответ судьи не по схеме. Чинится промптом или схемой, не игнорируется."""
 
 
-# Ориентир цены за 1К токенов; выставить под свою модель и прокси.
-PRICE_PER_1K = {"input": 0.0, "output": 0.0}
+# Ориентир цены за 1К токенов; выставить под свою модель и прокси. У рассуждающих
+# моделей скрытые токены рассуждения часто тарифицируются отдельно — отдельная
+# ставка `reasoning`.
+PRICE_PER_1K = {"input": 0.0, "output": 0.0, "reasoning": 0.0}
 
 
 @dataclass
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
     calls: int = 0
 
     @property
@@ -44,6 +47,7 @@ class Usage:
         return (
             self.input_tokens / 1000 * PRICE_PER_1K["input"]
             + self.output_tokens / 1000 * PRICE_PER_1K["output"]
+            + self.reasoning_tokens / 1000 * PRICE_PER_1K["reasoning"]
         )
 
 
@@ -92,8 +96,20 @@ class Judge:
             raise JudgeError(f"судья недоступен: {exc}") from exc
         body = resp.json()
         usage = body.get("usage", {})
-        self.usage.input_tokens += usage.get("prompt_tokens", 0)
-        self.usage.output_tokens += usage.get("completion_tokens", 0)
+        prompt = usage.get("prompt_tokens", 0)
+        completion = usage.get("completion_tokens", 0)
+        total = usage.get("total_tokens", 0)
+        # Токены рассуждения: если поставщик отдаёт их явно — берём оттуда; иначе
+        # считаем как остаток (total − prompt − completion), который у рассуждающих
+        # моделей положителен. Если провайдер уже включил рассуждение в completion,
+        # остаток равен нулю — двойного счёта нет.
+        details = usage.get("completion_tokens_details") or {}
+        reasoning = details.get("reasoning_tokens")
+        if reasoning is None:
+            reasoning = max(0, total - prompt - completion) if total else 0
+        self.usage.input_tokens += prompt
+        self.usage.output_tokens += completion
+        self.usage.reasoning_tokens += reasoning
         self.usage.calls += 1
         return body["choices"][0]["message"]["content"]
 
